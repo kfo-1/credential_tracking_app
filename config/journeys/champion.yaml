@@ -1,0 +1,35 @@
+# Journey of a Databricks Champion
+# A person's state is the HIGHEST stage they complete. Names must match credential.net exactly
+# (see the Catalog page in the app). Each stage needs `min_count` distinct credentials from
+# `any_of` (default 1). Expired credentials do not count; no expiry date = never expires.
+#
+# PLACEHOLDER: drafted from one transcript. Add the other qualifying options per stage.
+name: Journey of a Databricks Champion
+description: Pre-requisite credentials on the path to Databricks Champion.
+stages:
+  - key: associate
+    label: Associate completed
+    min_count: 1
+    any_of:
+      - Databricks Certified Data Engineer Associate
+      # - Databricks Certified Data Analyst Associate
+      # - Databricks Certified Machine Learning Associate
+
+  - key: professional
+    label: Professional completed
+    min_count: 1
+    any_of:
+      - Databricks Certified Data Engineer Professional
+      # - Databricks Certified Machine Learning Professional
+
+  - key: itil
+    label: ITIL completed
+    min_count: 1
+    any_of:
+      - Partner Training - Solutions Architect Essentials
+
+  - key: champion
+    label: Champion status achieved
+    min_count: 1
+    any_of:
+      - Partner Training - Solutions Architect Champion

@@ -1,0 +1,12 @@
+﻿.venv/
+__pycache__/
+.pytest_cache/
+# scraper output files at repo root (frontend/package.json etc. must stay tracked)
+/*.json
+.claudesettings.local.json
+# local data (SQLite DBs, demo data)
+data/
+# frontend
+frontend/node_modules/
+frontend/dist/
+.claude/

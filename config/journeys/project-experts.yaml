@@ -1,0 +1,83 @@
+# Project Experts: one track per project type. A person can be at a different stage in each track
+# and can be an expert in several. Highest stage in a track wins (phases may be skipped).
+# Names must match credential.net exactly; check the Catalog page. Names marked UNVERIFIED have
+# not been earned by anyone yet, so confirm them once someone has the credential.
+name: Project Experts
+description: Phase credentials and Project Expert status per project type.
+tracks:
+  - key: snowflake-migration
+    label: Snowflake Migration
+    stages:
+      - key: preparation
+        label: Preparation completed
+        any_of:
+          - Partner Training - Snowflake Migration - Preparation
+      - key: assessment
+        label: Assessment completed
+        any_of:
+          - Partner Training - Snowflake Migration - Assessment
+      - key: execution
+        label: Execution completed
+        any_of:
+          - Partner Training - Snowflake Migration - Execution
+      - key: expert
+        label: Project Expert
+        any_of:
+          - Partner Training - Cloud Data Warehouse Migration Project Expert [SNOWFLAKE MIGRATION]
+  - key: aws-redshift-migration
+    label: AWS Redshift Migration
+    stages:
+      - key: preparation
+        label: Preparation completed
+        any_of:
+          - Partner Training - AWS Redshift Migration - Preparation
+      - key: assessment
+        label: Assessment completed
+        any_of:
+          - Partner Training - AWS Redshift Migration - Assessment
+      - key: execution
+        label: Execution completed
+        any_of:
+          - Partner Training - AWS Redshift Migration - Execution
+      - key: expert
+        label: Project Expert
+        any_of:
+          - Partner Training - Cloud Data Warehouse Migration Project Expert [AWS REDSHIFT MIGRATION]
+  - key: microsoft-sql-migration
+    label: Microsoft SQL Migration
+    stages:
+      - key: preparation
+        label: Preparation completed
+        any_of:
+          - Partner Training - Microsoft SQL Migration - Preparation
+      - key: assessment
+        label: Assessment completed
+        any_of:
+          - Partner Training - Microsoft SQL Migration - Assessment
+      - key: execution
+        label: Execution completed
+        any_of:
+          - Partner Training - Microsoft SQL Migration - Execution
+      - key: expert
+        label: Project Expert
+        any_of:
+          - Partner Training - Cloud Data Warehouse Migration Project Expert [MICROSOFT SQL MIGRATION]   # UNVERIFIED name
+  - key: data-gov-security
+    label: Data Governance & Security
+    stages:
+      - key: preparation
+        label: Preparation completed
+        any_of:
+          - Partner Training - Data Governance & Security - Preparation
+      - key: assessment
+        label: Assessment completed
+        any_of:
+          - Partner Training - Data Governance & Security - Assessment
+      - key: execution
+        label: Execution completed
+        any_of:
+          - Partner Training - Data Governance & Security - Execution
+      - key: expert
+        label: Project Expert
+        any_of:
+          - Partner Training - Databricks Platform Integration Project Expert [DATA GOV & SECURITY]

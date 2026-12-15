@@ -119,3 +119,35 @@ def test_refresh_selected_rows(client, monkeypatch):
     assert by["eve"]["status"] == "refreshed" and by["ann"]["status"] == "skipped"  # ann has no url
     assert calls == [None]                                                          # force => no count shortcut
     assert client.post("/api/roster/refresh", json={"person_ids": []}).status_code == 422
+
+
+def test_multiple_urls_per_person_and_catalog_source(client, monkeypatch, tmp_path):
+    from backend import cred_gathering
+    seen = []
+
+    def fake(url, known_count=None):
+        seen.append((url, known_count))
+        name = "X-" + url.split("//")[1].split("/")[0]
+        return [{"name": name, "issued_on": "2025-01-01", "expires_on": None, "credential_type": "badge"}]
+    monkeypatch.setattr(cred_gathering, "scrape_transcript", fake)
+    a, b = "https://www.credential.net/p/1", "https://credentials.databricks.com/p/2"
+    r = client.post("/api/roster", json={"name": "Eve", "transcript_url": f"{a} | {b}"})
+    assert r.json()["urls"] == [a, b]
+    out = client.post("/api/roster/refresh", json={"person_ids": ["eve"]}).json()[0]
+    assert out["status"] == "refreshed" and out["count"] == 2
+    row = next(p for p in client.get("/api/roster").json() if p["person_id"] == "eve")
+    assert [(u["source"], u["count"]) for u in row["urls"]] == [("credential.net", 1), ("credentials.databricks.com", 1)]
+    cat = {c["name"]: c for c in client.get("/api/catalog").json()["credentials"]}
+    assert cat["X-www.credential.net"]["sources"] == ["credential.net"]
+
+    seen.clear()  # second run: each URL is checked against its own stored count
+    client.post("/api/roster/refresh", json={"person_ids": ["eve"]})
+    assert seen == [(a, 1), (b, 1)]
+
+    # dropping a URL removes only what it contributed
+    assert client.put("/api/roster/eve/urls", json={"urls": [b]}).json()["urls"] == [b]
+    row = next(p for p in client.get("/api/roster").json() if p["person_id"] == "eve")
+    assert row["credential_count"] == 1 and [u["url"] for u in row["urls"]] == [b]
+    assert client.put("/api/roster/nobody/urls", json={"urls": [b]}).status_code == 404
+    assert client.put("/api/roster/eve/urls", json={"urls": ["nope"]}).status_code == 422
+    assert "eve" in (tmp_path / "roster.csv").read_text() and "| " not in (tmp_path / "roster.csv").read_text()

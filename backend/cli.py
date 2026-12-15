@@ -5,33 +5,45 @@ import argparse
 
 from . import cred_gathering
 from .config import DB_PATH, load_roster
+from .sources import source_label, split_urls
 from .store import SqliteStore
 
 
 def refresh_people(store: SqliteStore, ids: list[str] | None = None, force: bool = False) -> list[dict]:
-    """Refresh the given people (all if ids is None). Returns one result dict per person:
-    {person_id, name, status: refreshed|unchanged|skipped|failed, count, message}."""
+    """Refresh the given people (all if ids is None), scraping every URL on their roster row.
+    Returns one result per person: {person_id, name, status: refreshed|unchanged|skipped|failed, count, message}.
+    A URL whose credential count is unchanged is skipped unless force."""
     store.sync_roster(load_roster())
     out = []
     for p in store.people():
         if ids is not None and p["person_id"] not in ids:
             continue
-        res = {"person_id": p["person_id"], "name": p["name"], "count": p["credential_count"]}
-        if not p["transcript_url"]:
-            out.append({**res, "status": "skipped", "message": "no transcript_url"})
+        urls = split_urls(p["transcript_url"])
+        if not urls:
+            out.append({"person_id": p["person_id"], "name": p["name"], "count": p["credential_count"],
+                        "status": "skipped", "message": "no transcript_url"})
             continue
-        known = None if force or p["credential_count"] is None else p["credential_count"]
-        try:
-            rows = cred_gathering.scrape_transcript(p["transcript_url"], known_count=known)
-        except Exception as e:  # keep going: one bad transcript shouldn't stop the run
-            out.append({**res, "status": "failed", "message": f"{type(e).__name__}: {e}"})
-            continue
-        if rows is None:
-            store.touch_checked(p["person_id"])
-            out.append({**res, "status": "unchanged", "message": f"{known} credentials, no refresh needed"})
-        else:
-            store.replace_credentials(p["person_id"], rows)
-            out.append({**res, "status": "refreshed", "count": len(rows), "message": f"{len(rows)} credentials"})
+        store.prune_sources(p["person_id"], urls)
+        counts = store.source_counts(p["person_id"])
+        notes, states = [], set()
+        for url in urls:
+            label = source_label(url)
+            known = None if force or url not in counts else counts[url]
+            try:
+                rows = cred_gathering.scrape_transcript(url, known_count=known)
+            except Exception as e:  # keep going: one bad transcript shouldn't stop the run
+                states.add("failed"); notes.append(f"{label}: {type(e).__name__}: {e}")
+                continue
+            if rows is None:
+                store.touch_checked(p["person_id"])
+                states.add("unchanged"); notes.append(f"{label}: unchanged ({known})")
+            else:
+                store.replace_credentials(p["person_id"], rows, url)
+                states.add("refreshed"); notes.append(f"{label}: {len(rows)}")
+        status = ("failed" if "failed" in states else "refreshed" if "refreshed" in states else "unchanged")
+        total = (store.person(p["person_id"]) or {}).get("credential_count")
+        out.append({"person_id": p["person_id"], "name": p["name"], "count": total,
+                    "status": status, "message": "; ".join(notes)})
     return out
 
 

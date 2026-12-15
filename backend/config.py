@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from .engine import Journey, Stage
+from .sources import join_urls
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = Path(os.getenv("CRED_CONFIG_DIR", ROOT / "config"))
@@ -52,6 +53,25 @@ def add_roster_row(row: dict, path: Path | None = None) -> dict:
             f.write("\r\n")
         csv.DictWriter(f, fieldnames=ROSTER_COLUMNS).writerow(row)
     return row
+
+
+def set_roster_urls(person_id: str, urls: list[str], path: Path | None = None) -> None:
+    """Rewrite one person's transcript_url cell (several URLs are stored ' | ' separated)."""
+    path = path or CONFIG_DIR / "roster.csv"
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    hit = False
+    for r in rows:
+        if (r.get("person_id") or slugify(r.get("name") or "")) == person_id:
+            r["person_id"] = person_id
+            r["transcript_url"] = join_urls(urls)
+            hit = True
+    if not hit:
+        raise KeyError(person_id)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ROSTER_COLUMNS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
 
 
 def _stages(raw: list[dict]) -> tuple[Stage, ...]:

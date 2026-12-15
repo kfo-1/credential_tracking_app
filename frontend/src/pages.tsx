@@ -286,9 +286,9 @@ export function Catalog() {
       {c.unmatched_in_journeys.length > 0 && (
         <div className="callout warn"><strong>Used in a journey but held by nobody (typo?)</strong>
           <ul>{c.unmatched_in_journeys.map((n) => <li key={n}>{n}</li>)}</ul></div>)}
-      <table><thead><tr><th>Credential</th><th>Type</th><th>Holders</th><th>Used in</th></tr></thead>
+      <table><thead><tr><th>Credential</th><th>Type</th><th>Source</th><th>Holders</th><th>Used in</th></tr></thead>
         <tbody>{c.credentials.map((x) => (
-          <tr key={x.name}><td>{x.name}</td><td>{typeLabel(x.type)}</td><td>{x.holders}</td><td>{x.used_in.join('; ')}</td></tr>))}</tbody></table>
+          <tr key={x.name}><td>{x.name}</td><td>{typeLabel(x.type)}</td><td>{x.sources.join(', ')}</td><td>{x.holders}</td><td>{x.used_in.join('; ')}</td></tr>))}</tbody></table>
     </>)}</Async>
   </>)
 }

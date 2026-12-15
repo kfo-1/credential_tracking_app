@@ -30,7 +30,7 @@ export type ExpiringRow = {
   expires_on: string; days_left: number; status: string
 }
 export type Catalog = {
-  credentials: { name: string; type: string; holders: number; used_in: string[] }[]
+  credentials: { name: string; type: string; holders: number; sources: string[]; used_in: string[] }[]
   unmatched_in_journeys: string[]
 }
 export type Journey = {
@@ -71,15 +71,16 @@ async function get<T>(path: string, params: Record<string, string | undefined> =
 }
 
 export type RosterRow = {
-  person_id: string; name: string; transcript_url: string; team: string; role: string; notes: string
+  person_id: string; name: string; team: string; role: string; notes: string
+  urls: { url: string; source: string; count: number | null }[]
   credential_count: number | null; scraped_at: string | null
 }
 export type NewPerson = { name: string; transcript_url: string; team: string; role: string; notes: string }
 export type RefreshResult = { person_id: string; name: string; status: string; count: number | null; message: string }
 
-async function send<T>(path: string, body: unknown): Promise<T> {
+async function send<T>(path: string, body: unknown, method = 'POST'): Promise<T> {
   const res = await fetch(`/api${path}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
   if (!res.ok) {
     const d = await res.json().catch(() => null)
@@ -88,9 +89,12 @@ async function send<T>(path: string, body: unknown): Promise<T> {
   return res.json()
 }
 
+const put = <T,>(path: string, body: unknown) => send<T>(path, body, 'PUT')
+
 export const api = {
   roster: () => get<RosterRow[]>('/roster'),
-  addPerson: (p: NewPerson) => send<RosterRow>('/roster', p),
+  addPerson: (p: NewPerson) => send<{ person_id: string; urls: string[] }>('/roster', p),
+  setUrls: (id: string, urls: string[]) => put<{ urls: string[] }>(`/roster/${id}/urls`, { urls }),
   refreshPeople: (person_ids: string[], force: boolean) => send<RefreshResult[]>('/roster/refresh', { person_ids, force }),
   journeys: () => get<Journey[]>('/journeys'),
   filters: () => get<FilterOptions>('/filters'),

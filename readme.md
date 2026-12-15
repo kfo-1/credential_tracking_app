@@ -43,7 +43,7 @@ Tests: `python -m pytest`
 
 | File | Purpose |
 |---|---|
-| `config/roster.csv` | `person_id, name, transcript_url, team, role, active, notes`. Removing a row marks the person inactive; history is kept. |
+| `config/roster.csv` | Who is tracked. See [Roster](#roster) below. |
 | `config/journeys/*.yaml` | One file per journey: ordered `stages`, each with `any_of` credential names (exact, as on credential.net) and optional `min_count` (default 1). |
 
 Rules: a person's stage is the **highest** stage they complete (lower stages may be
@@ -54,6 +54,41 @@ Journey YAML is re-read on every request, so edits show up without a restart.
 A global **filter bar** (Team, Role, Credential type) sits under the nav and is remembered across pages and reloads. Team and Role limit which people every page counts. Credential type narrows credential-level views only (Home totals, Recently earned, Expiring, Catalog, a person's credential list); journey stages always use the exact credentials named in the journey YAML, so type doesn't change them.
 The **Catalog** page lists every credential name seen, to copy into journeys, and flags
 journey names that match nobody.
+
+## Roster
+
+`config/roster.csv` is the source of truth for who is tracked (a table can replace it later).
+One row per person; the header row is required.
+
+| Column | Required | Meaning |
+|---|---|---|
+| `person_id` | no | Unique id, lowercase with hyphens (e.g. `kristian-foster`). Built from `name` if blank. Used by `--person` and in URLs. Don't change it later: history is keyed on it. |
+| `name` | yes | Display name. |
+| `transcript_url` | no | Public transcript URL. For several sites, put them all in this one cell separated by a pipe character (example below); whitespace, `;` or `,` also work. Blank means nothing to scrape (shown as "never scraped"). |
+| `team`, `role` | no | Feed the global Team and Role filters. |
+| `active` | no | `false`, `no`, `0` or `n` hides the person from all counts; anything else (or blank) is active. |
+| `notes` | no | Free text. |
+
+Example row with two sources:
+
+```csv
+kristian-foster,Kristian Foster,https://www.credential.net/profile/x/transcript | https://credentials.databricks.com/profile/y/transcript,Data Engineering,Lead Data Engineer,true,
+```
+
+Removing a row marks the person inactive; their scraped history is kept and returns if they are added back.
+
+**Several URLs per person.** Each URL is scraped separately and its credentials are tagged with
+the site (the hostname, e.g. `credential.net`), shown in the Catalog's **Source** column. The
+"unchanged count, skip" check is per URL. Removing a URL from the row deletes only the credentials
+that came from it. If two sites list the same credential, it still counts once for stages and expiry.
+Only the credential.net transcript layout is supported today; other kinds of site need their own scraper.
+
+**Roster page** (nav → *Roster*) edits the CSV from the UI:
+- *Add a person*: name plus optional URLs (one per line), team, role, notes. *Add & refresh* also scrapes them right away.
+- *Sources* column: one chip per URL with its stored credential count; **×** removes a URL, **+ add URL** appends one.
+- *Refresh*: per row, for ticked rows, or all. People are scraped one at a time (about 10–30 s per URL) with a progress indicator.
+  Tick **Force** to ignore the count check.
+- Editing other columns (name, team, role, active) or deleting someone is done in the CSV directly.
 
 ## Layout
 

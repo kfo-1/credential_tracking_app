@@ -28,7 +28,7 @@ export function Roster() {
       const row = await api.addPerson(form)
       setForm(EMPTY)
       setVersion((v) => v + 1)
-      if (refreshAfter && row.transcript_url) void refresh([row.person_id])
+      if (refreshAfter && row.urls.length) void refresh([row.person_id])
     } catch (e) {
       setFormError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -71,8 +71,8 @@ export function Roster() {
         <h2>Add a person</h2>
         <form className="roster-form" onSubmit={(e) => { e.preventDefault(); void add(false) }}>
           <label>Name *<input value={form.name} onChange={set('name')} required /></label>
-          <label>Transcript URL<input value={form.transcript_url} onChange={set('transcript_url')}
-            placeholder="https://credentials.databricks.com/profile/…/transcript" /></label>
+          <label>Transcript URL(s)<textarea rows={2} value={form.transcript_url} onChange={set('transcript_url')}
+            placeholder={'One per line, one per site, e.g.\nhttps://credentials.databricks.com/profile/…/transcript'} /></label>
           <label>Team<input value={form.team} onChange={set('team')} /></label>
           <label>Role<input value={form.role} onChange={set('role')} /></label>
           <label>Notes<input value={form.notes} onChange={set('notes')} /></label>
@@ -102,7 +102,7 @@ export function Roster() {
               <thead><tr>
                 <th><input type="checkbox" aria-label="Select all" checked={picked.size === rows.length && rows.length > 0}
                   onChange={(e) => setPicked(e.target.checked ? new Set(rows.map((r) => r.person_id)) : new Set())} /></th>
-                <th>Name</th><th>Team</th><th>Role</th><th>Credentials</th><th>Last refreshed</th><th>Result</th><th></th>
+                <th>Name</th><th>Team</th><th>Role</th><th>Sources (credentials)</th><th>Total</th><th>Last refreshed</th><th>Result</th><th></th>
               </tr></thead>
               <tbody>
                 {rows.map((r) => {
@@ -112,12 +112,13 @@ export function Roster() {
                       <td><input type="checkbox" aria-label={`Select ${r.name}`} checked={picked.has(r.person_id)} onChange={() => toggle(r.person_id)} /></td>
                       <td><Link to={`/person/${r.person_id}`}>{r.name}</Link></td>
                       <td>{r.team}</td><td>{r.role}</td>
+                      <td><Sources row={r} disabled={busy} onChange={() => setVersion((v) => v + 1)} /></td>
                       <td>{r.credential_count ?? <span className="muted">never scraped</span>}</td>
                       <td>{r.scraped_at ? r.scraped_at.replace('T', ' ').slice(0, 16) : '—'}</td>
                       <td>{current === r.person_id ? <span className="progress"><span className="spinner" aria-hidden />scraping…</span>
                         : queue?.includes(r.person_id) && !res ? <span className="muted">queued</span>
                         : res ? <span className={res.status === 'failed' ? 'error' : 'muted'}>{res.status}: {res.message}</span> : ''}</td>
-                      <td><button disabled={busy || !r.transcript_url} title={r.transcript_url ? '' : 'No transcript URL'}
+                      <td><button disabled={busy || r.urls.length === 0} title={r.urls.length ? '' : 'No transcript URL'}
                         onClick={() => void refresh([r.person_id])}>Refresh</button></td>
                     </tr>)
                 })}
@@ -126,5 +127,38 @@ export function Roster() {
           </section>)}
       </Async>
     </>
+  )
+}
+
+/** The URLs on one roster row: one chip per site with its stored count, remove (×) and add. */
+function Sources({ row, disabled, onChange }: { row: RosterRow; disabled: boolean; onChange: () => void }) {
+  const [adding, setAdding] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+  const urls = row.urls.map((u) => u.url)
+
+  async function save(next: string[]) {
+    setErr(null)
+    try {
+      await api.setUrls(row.person_id, next)
+      setAdding('')
+      onChange()
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  return (
+    <div className="sources">
+      {row.urls.map((u) => (
+        <span className="chip source" key={u.url} title={u.url}>
+          {u.source} ({u.count ?? '–'})
+          <button className="x" disabled={disabled} aria-label={`Remove ${u.source}`}
+            onClick={() => void save(urls.filter((x) => x !== u.url))}>×</button>
+        </span>))}
+      <form onSubmit={(e) => { e.preventDefault(); if (adding.trim()) void save([...urls, adding.trim()]) }}>
+        <input value={adding} onChange={(e) => setAdding(e.target.value)} placeholder="+ add URL" disabled={disabled} aria-label={`Add URL for ${row.name}`} />
+      </form>
+      {err && <div className="error">{err}</div>}
+    </div>
   )
 }

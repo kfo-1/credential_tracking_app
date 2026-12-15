@@ -15,7 +15,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import engine
-from .config import DB_PATH, ROOT, add_roster_row, load_journeys, load_roster
+from .config import DB_PATH, ROOT, add_roster_row, load_journeys, load_roster, set_roster_urls
+from .sources import join_urls, source_label, split_urls
 from .store import SqliteStore
 
 app = FastAPI(title="Credential Tracker")
@@ -259,16 +260,18 @@ def catalog(team: str | None = None, role: str | None = None, type: str | None =
     people = _filtered(team, role)
     holders: dict[str, set] = {}
     types: dict[str, str] = {}
+    sources: dict[str, set] = {}
     for p in people:
         for c in p["credentials"]:
             holders.setdefault(c["name"], set()).add(p["person_id"])
+            sources.setdefault(c["name"], set()).add(source_label(c.get("source_url")))
             types[c["name"]] = c["credential_type"]
     used: dict[str, list[str]] = {}
     for j in _journeys().values():
         for s in j.stages:
             for n in s.any_of:
                 used.setdefault(n, []).append(f"{j.name} / {s.label}")
-    items = [{"name": n, "type": types[n], "holders": len(h), "used_in": used.get(n, [])}
+    items = [{"name": n, "type": types[n], "holders": len(h), "sources": sorted(sources[n]), "used_in": used.get(n, [])}
              for n, h in holders.items() if not type or types[n] == type]
     known = {c["name"] for p in everyone for c in p["credentials"]}
     return {"credentials": sorted(items, key=lambda i: (-i["holders"], i["name"])),
@@ -289,25 +292,53 @@ class RefreshRequest(BaseModel):
     force: bool = False
 
 
+def _check_urls(urls: list[str]) -> None:
+    for u in urls:
+        if not u.lower().startswith(("http://", "https://")):
+            raise HTTPException(422, f"'{u}' must start with http:// or https://")
+
+
 @app.get("/api/roster")
 def roster():
-    """Roster rows (CSV is the source of truth) joined with scrape status from the DB."""
+    """Roster rows (CSV is the source of truth) joined with scrape status; one entry per URL."""
     store.sync_roster(load_roster())
-    return [{k: p[k] for k in ("person_id", "name", "transcript_url", "team", "role", "notes",
-                               "credential_count", "scraped_at")} for p in store.people()]
+    out = []
+    for p in store.people():
+        counts = store.source_counts(p["person_id"])
+        out.append({**{k: p[k] for k in ("person_id", "name", "team", "role", "notes", "credential_count", "scraped_at")},
+                    "urls": [{"url": u, "source": source_label(u), "count": counts.get(u)}
+                             for u in split_urls(p["transcript_url"])]})
+    return out
 
 
 @app.post("/api/roster")
 def add_person(body: NewPerson):
-    url = body.transcript_url.strip()
-    if url and not url.lower().startswith(("http://", "https://")):
-        raise HTTPException(422, "transcript_url must start with http:// or https://")
+    urls = split_urls(body.transcript_url)
+    _check_urls(urls)
     try:
-        row = add_roster_row({**body.model_dump(), "active": "true"})
+        row = add_roster_row({**body.model_dump(), "transcript_url": join_urls(urls), "active": "true"})
     except ValueError as e:
         raise HTTPException(409 if "already" in str(e) else 422, str(e))
     store.sync_roster(load_roster())
-    return row
+    return {**row, "urls": urls}
+
+
+class UrlList(BaseModel):
+    urls: list[str]
+
+
+@app.put("/api/roster/{person_id}/urls")
+def set_urls(person_id: str, body: UrlList):
+    """Replace the list of transcript URLs on a person's roster row (add / remove a source)."""
+    urls = split_urls(" ".join(body.urls))
+    _check_urls(urls)
+    try:
+        set_roster_urls(person_id, urls)
+    except KeyError:
+        raise HTTPException(404, "unknown person")
+    store.sync_roster(load_roster())
+    store.prune_sources(person_id, urls)
+    return {"person_id": person_id, "urls": urls}
 
 
 _refresh_lock = threading.Lock()

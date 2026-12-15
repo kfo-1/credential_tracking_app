@@ -1,7 +1,8 @@
 person_id,name,transcript_url,team,role,active,notes
-kristian-foster,Kristian Foster,https://www.credential.net/profile/kristianfoster836746/transcript,Data Engineering,Lead Data Engineer,true,
+kristian-foster,Kristian Foster,https://credentials.databricks.com/profile/kristianfoster836746/transcript,Data Engineering,Lead Data Engineer,true,
 anthony-wright,Anthony Wright,https://credentials.databricks.com/profile/anthonywright606359/transcript,Data Engineering,Lead Data Engineer,true,
 kevin-formsma,Kevin Formsma,https://credentials.databricks.com/profile/kevinformsma186708/transcript,Data Engineering,Principal Data Engineer,true,
 harrison-schumann,Harrison Schumann,https://credentials.databricks.com/profile/harrisonschumann690343/transcript,ML Engineering,Senior ML Data Engineer,true,
 weston-kimbro,Weston Kimbro,https://credentials.databricks.com/profile/westonkimbro543317/transcript,Data Engineering,Lead Data Engineer,true,
 eric-grun,Eric Grun,https://credentials.databricks.com/profile/ericgrun284586/transcript,Data Engineering,Senior Data Engineer,true,
+brandon-sissom,Brandon Sissom,https://credentials.databricks.com/profile/brandonsissom761705/transcript,Data Engineering,Lead Data Engineer,true,

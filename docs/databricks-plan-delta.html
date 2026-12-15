@@ -1,0 +1,130 @@
+<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Credential Tracker as a Databricks App: Delta / Unity Catalog plan (recommended)</title><style>
+:root{--ink:#1d2433;--muted:#5b6578;--line:#dde2ec;--bg:#f6f7fb;--card:#fff;--accent:#2457d6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:2rem 1.25rem 4rem}
+h1{font-size:1.9rem;line-height:1.25;margin:.2rem 0 1rem}h2{margin-top:2.4rem;padding-top:.6rem;border-top:2px solid var(--line);font-size:1.4rem}
+h3{margin-top:1.6rem;font-size:1.1rem}
+p,li{max-width:80ch}em{color:var(--muted)}
+code{background:#eaeef7;border-radius:4px;padding:.1em .35em;font-size:.88em}
+pre{background:#101827;color:#e6ebf5;padding:1rem;border-radius:8px;overflow:auto;line-height:1.4}
+pre code{background:none;color:inherit;padding:0;font-size:.85rem}
+table{border-collapse:collapse;width:100%;margin:1rem 0;background:var(--card);font-size:.93rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:.5rem .65rem;text-align:left;vertical-align:top}
+th{background:#eef1f8}
+ul,ol{padding-left:1.4rem}
+</style></head><body><main><h1>Credential Tracker as a Databricks App: Delta / Unity Catalog plan (recommended)</h1>
+<p><em>Status: plan only. No code, tables or deployments have been created. Date: 2026-12-15. Estimates are rough and untested; see the assumptions under the phase table.</em></p>
+<h2>1. Summary</h2>
+<p>Move the Credential Tracker from a local SQLite app to a <strong>Databricks App</strong> whose data lives in <strong>Delta tables in a new Unity Catalog catalog, <code>credentials</code></strong>. The FastAPI + React code stays. Three things change: the storage class (<code>SqliteStore</code> becomes <code>DeltaStore</code>), the scraper (it moves from a CLI into a Lakeflow Job that the app triggers), and the roster and journeys (they move from files into tables).</p>
+<p><strong>Why Delta:</strong> the data is written rarely (a scrape, a roster edit) and read and reported often. Delta puts it in Unity Catalog, where dashboards, Genie and other teams can use it with governance and lineage. At about 15,000 rows, the seconds-per-query cost of a SQL warehouse is fine behind a short cache.</p>
+<p><strong>Core effort:</strong> about 8-13 working days for one developer, or about <strong>7-15 working hours (1-2 days) with Claude Code</strong> (phases 1-4), plus 3-4 days (2-4 hours with Claude) for the journey editor (phase 5). Switching to Lakebase later is about 3-5 days (4-8 hours with Claude); see section 11.</p>
+<h2>2. Decisions already made</h2>
+<p>These came out of a design interview and are treated as settled.</p>
+<table><thead><tr><th>#</th><th>Topic</th><th>Decision</th></tr></thead><tbody><tr><td>1</td><td>App stack</td><td>Keep FastAPI + React. Package it as a Databricks App. No rewrite to AppKit.</td></tr><tr><td>2</td><td>Workspace</td><td><code>poc</code> profile (read-only discovery done; nothing created yet).</td></tr><tr><td>3</td><td>Catalog</td><td>New Unity Catalog catalog <code>credentials</code> (UC names are lowercase). Schemas <code>config</code>, <code>ingest</code>, <code>reporting</code>.</td></tr><tr><td>4</td><td>Scale</td><td>Plan for 200 people x ~75 credentials = <strong>~15,000 current rows</strong>; history grows by one snapshot per scrape.</td></tr><tr><td>5</td><td>Scraping</td><td>A Lakeflow Job runs the existing Playwright scraper. Concurrent runs allowed; parameters <code>person_ids</code> and <code>force</code>. A person already being scraped is <strong>skipped</strong> (&quot;already running&quot;).</td></tr><tr><td>6</td><td>Scrape compute</td><td>Serverless first; a classic job cluster only if Chromium cannot run on serverless. A test job proves this (and network egress) before any build.</td></tr><tr><td>7</td><td>Roster</td><td>Moves from <code>roster.csv</code> to a table. One-time import of the CSV; credentials are <strong>re-scraped</strong>, not copied from SQLite.</td></tr><tr><td>8</td><td>Journeys</td><td>Stored in tables and read at runtime. YAML stays in the repo as the first load and as an export. A journey editor page comes later (phase 5 below).</td></tr><tr><td>9</td><td>History</td><td>Append-only scrape history plus a current-state table.</td></tr><tr><td>10</td><td>Access</td><td>App reads and writes data as its own service principal. Anyone granted the app can view. An admin group can edit the roster and trigger refreshes. No row-level security.</td></tr><tr><td>11</td><td>Environments</td><td><code>poc</code> only. The bundle defines <code>dev</code> and <code>prod</code> targets; only <code>dev</code> is deployed.</td></tr><tr><td>12</td><td>Frontend build</td><td>Built during bundle deploy; <code>frontend/dist</code> stays out of git.</td></tr><tr><td>13</td><td>Job permission</td><td>The app&#x27;s service principal may run only its own scrape job.</td></tr><tr><td>14</td><td>Approval</td><td><strong>Nothing is deployed until approved.</strong> Each phase ends in a go/no-go gate.</td></tr></tbody></table>
+<h2>3. Where the app is today</h2>
+<ul>
+<li><strong>Backend:</strong> FastAPI (<code>backend/main.py</code>), rules in <code>backend/engine.py</code> (pure Python, no I/O), config loading in <code>backend/config.py</code>, storage behind <code>backend/store.py</code> (<code>SqliteStore</code>, about 10 methods).</li>
+<li><strong>Frontend:</strong> React 19 + Vite + TypeScript, served by the same process from <code>frontend/dist</code>.</li>
+<li><strong>Data:</strong> <code>config/roster.csv</code> (a person row can list several transcript URLs), <code>config/journeys/*.yaml</code>, SQLite at <code>data/credentials.db</code> (<code>people</code>, <code>credentials</code>).</li>
+<li><strong>Scraper:</strong> <code>backend/cred_gathering.py</code>, Playwright + headless Chromium, 10-30 s per URL, skips a URL when its row count is unchanged.</li>
+<li><strong>Refresh:</strong> CLI <code>python -m backend refresh</code> and the Roster page (one request per person, progress shown).</li>
+<li><strong>Every page view</strong> loads all people and credentials and evaluates the rules in Python. At 15,000 rows that is fine <strong>if reads are cached</strong> (see the cold-start note).</li>
+</ul>
+<h2>4. Target architecture</h2>
+<pre><code> Browser --&gt; Databricks App (FastAPI + React, runs as app service principal)
+               |  reads (cached 60s)         |  roster edits        |  &quot;Refresh&quot;
+               v                             v                      v
+      SQL warehouse (Serverless Starter) -&gt; credentials.reporting / config     Jobs API run_now(job, params)
+                                                   ^                              |
+                                                   | MERGE current state          v
+                                     credentials.ingest  &lt;-- Lakeflow Job &quot;scrape_credentials&quot;
+                                     (runs + snapshots)      (Playwright, serverless, concurrent runs)
+                                                                      |
+                                                                      v
+                                                   credential.net / credentials.databricks.com</code></pre>
+<ul>
+<li>The <strong>app</strong> never scrapes. It reads, edits the roster, and starts the job.</li>
+<li>The <strong>job</strong> scrapes, appends history, and updates the current-state table.</li>
+<li><strong>Unity Catalog</strong> is the single source of truth; any dashboard or Genie space can read <code>credentials.reporting</code>.</li>
+</ul>
+<h2>5. Data model (catalog <code>credentials</code>)</h2>
+<h3>Schema <code>config</code> (what the app edits or is seeded with)</h3>
+<table><thead><tr><th>Table</th><th>Columns</th><th>Notes</th></tr></thead><tbody><tr><td><code>people</code></td><td><code>person_id</code> (PK), <code>name</code>, <code>team</code>, <code>role</code>, <code>active</code>, <code>notes</code>, <code>created_at</code>, <code>updated_at</code></td><td>Replaces <code>roster.csv</code>. Removing a person sets <code>active = false</code>; history is kept.</td></tr><tr><td><code>person_sources</code></td><td><code>person_id</code>, <code>source_url</code>, <code>source</code> (host), <code>added_at</code></td><td>One row per transcript URL. Replaces the pipe-separated cell.</td></tr><tr><td><code>journeys</code></td><td><code>journey_key</code>, <code>name</code>, <code>description</code>, <code>group_key</code>, <code>group_name</code>, <code>track_label</code>, <code>sort_order</code>, <code>active</code></td><td>Replaces the top of each YAML file. A &quot;track&quot; is a journey with a group.</td></tr><tr><td><code>journey_stages</code></td><td><code>journey_key</code>, <code>stage_key</code>, <code>label</code>, <code>min_count</code>, <code>sort_order</code></td><td>Ordered stages.</td></tr><tr><td><code>stage_credentials</code></td><td><code>journey_key</code>, <code>stage_key</code>, <code>credential_name</code></td><td>The <code>any_of</code> list. Names must match scraped names exactly.</td></tr></tbody></table>
+<h3>Schema <code>ingest</code> (written only by the job)</h3>
+<table><thead><tr><th>Table</th><th>Columns</th><th>Notes</th></tr></thead><tbody><tr><td><code>scrape_runs</code></td><td><code>run_id</code>, <code>job_run_id</code>, <code>person_id</code>, <code>source_url</code>, <code>status</code> (<code>running</code>, <code>succeeded</code>, <code>unchanged</code>, <code>failed</code>, <code>skipped</code>), <code>started_at</code>, <code>finished_at</code>, <code>credential_count</code>, <code>message</code></td><td>One row per person-source per run. Doubles as the <strong>claim</strong> that prevents duplicate scrapes and as the progress feed for the Roster page.</td></tr><tr><td><code>credential_snapshots</code></td><td><code>run_id</code>, <code>person_id</code>, <code>source_url</code>, <code>scraped_at</code>, <code>name</code>, <code>issued_on</code>, <code>expires_on</code>, <code>credential_type</code></td><td><strong>Append-only history.</strong> Never updated. Enables &quot;who was where last month&quot; later.</td></tr></tbody></table>
+<h3>Schema <code>reporting</code> (what the app and dashboards read)</h3>
+<table><thead><tr><th>Object</th><th>Notes</th></tr></thead><tbody><tr><td><code>credentials_current</code></td><td><code>person_id</code>, <code>source_url</code>, <code>name</code>, <code>issued_on</code>, <code>expires_on</code>, <code>credential_type</code>, <code>last_seen_at</code>. Rebuilt per person-source by <code>MERGE</code> after each successful scrape. Roughly 15,000 rows.</td></tr><tr><td><code>v_people</code></td><td><code>people</code> joined to credential counts and last scrape time.</td></tr><tr><td><code>v_expiring</code></td><td>Credentials expiring within 90 days or expired in the last 90, for dashboards. (The app keeps computing buckets in Python; the view is for reporting.)</td></tr></tbody></table>
+<p><strong>Rule kept in Python:</strong> stage, expiry and &quot;effective entry&quot; logic stays in <code>engine.py</code>, not in SQL. This keeps the app identical across Delta and Lakebase and keeps the later switch cheap.</p>
+<h2>6. Component changes</h2>
+<h3>6.1 Storage (<code>backend/store.py</code>)</h3>
+<ul>
+<li>Keep the store interface; add <code>DeltaStore</code> next to <code>SqliteStore</code>, chosen by an environment variable (<code>CRED_STORE=delta|sqlite</code>). SQLite stays for local development and tests.</li>
+<li>Talk to the warehouse with parameterised statements (SQL connector or the statement execution API). No string-built SQL.</li>
+<li>Add a read cache (about 60 s TTL) around &quot;all people with credentials&quot;; clear it when a job run finishes or the roster changes.</li>
+</ul>
+<h3>6.2 Roster and journeys (<code>backend/config.py</code>)</h3>
+<ul>
+<li><code>load_roster()</code> and <code>load_journeys()</code> read <code>config.*</code> tables through the store instead of files.</li>
+<li>One-time commands: <code>import-roster</code> (CSV into <code>config.people</code> and <code>person_sources</code>) and <code>seed-journeys</code> (YAML into the three journey tables). A matching <code>export-journeys</code> writes YAML back for review and version control.</li>
+<li>The Roster page (add person, add or remove URLs) writes to the tables.</li>
+</ul>
+<h3>6.3 Scraper as a job (<code>jobs/scrape.py</code>, bundle resource)</h3>
+<ul>
+<li>Job <code>scrape_credentials</code>: <code>max_concurrent_runs</code> greater than 1 (start at 5), parameters <code>person_ids</code> (comma list; blank means everyone), <code>force</code> (bool), <code>triggered_by</code>.</li>
+<li>Per person and source URL: <strong>claim</strong> (insert a <code>running</code> row only if none is <code>running</code> and fresh), scrape (existing <code>cred_gathering</code> code, including the count-unchanged skip against <code>credentials_current</code>), append to <code>credential_snapshots</code>, <code>MERGE</code> into <code>credentials_current</code>, close the run row.</li>
+<li><strong>Duplicate requests:</strong> if a claim already exists, record <code>skipped</code> with &quot;already running&quot;. Claims older than 30 minutes are treated as stale so a crashed run cannot block a person forever.</li>
+<li><strong>Schedule:</strong> daily run for everyone, plus on-demand runs started by the app.</li>
+<li>The job runs as a service principal (name to be chosen) with <code>MODIFY</code> on <code>ingest</code> and <code>reporting</code>.</li>
+</ul>
+<h3>6.4 App (<code>backend/main.py</code>, <code>app.yaml</code>)</h3>
+<ul>
+<li><code>app.yaml</code> runs uvicorn bound to <code>DATABRICKS_APP_PORT</code>; resources declared with <code>valueFrom</code>: the SQL warehouse and the scrape job. No ids or tokens in code.</li>
+<li>Refresh button calls <code>jobs.run_now(job_id, job_parameters=...)</code> and then polls <code>ingest.scrape_runs</code> for progress; the existing per-row progress UI maps onto run rows.</li>
+<li>Authorisation: read the signed-in user from the forwarded headers; require membership of the admin group (name to be chosen, e.g. <code>credential-tracker-admins</code>) for roster edits and refresh. The exact scope needed to read group membership is to be verified in phase 3.</li>
+<li>Build: the bundle runs <code>npm ci &amp;&amp; npm run build</code> for the frontend before deploy.</li>
+</ul>
+<h3>6.5 Frontend</h3>
+<ul>
+<li>Almost unchanged. Changes: Refresh becomes &quot;started, N queued&quot;; a status column from <code>scrape_runs</code>; an &quot;already running&quot; result; disabled edit controls for non-admins.</li>
+<li>Phase 5 adds a <strong>Journeys editor</strong> (create or edit journeys, stages and credential names, with validation against the Catalog so typos are flagged).</li>
+</ul>
+<h2>7. Security and permissions</h2>
+<table><thead><tr><th>Principal</th><th>Grants</th></tr></thead><tbody><tr><td>App service principal</td><td><code>USE CATALOG</code>, <code>USE SCHEMA</code>, <code>SELECT</code> on <code>config</code> and <code>reporting</code>; <code>MODIFY</code> on <code>config.people</code> and <code>config.person_sources</code> (and the journey tables once the editor exists); <code>CAN USE</code> the warehouse; <code>CAN MANAGE RUN</code> on the scrape job only.</td></tr><tr><td>Job service principal</td><td><code>SELECT</code> on <code>config</code>; <code>MODIFY</code> on <code>ingest</code> and <code>reporting</code>; <code>CAN USE</code> compute.</td></tr><tr><td>Admin group</td><td>Can edit the roster in the app; no direct table rights needed.</td></tr><tr><td>Other workspace users</td><td><code>SELECT</code> on <code>reporting</code> if you want dashboards; no access to <code>ingest</code>.</td></tr></tbody></table>
+<p>The data is names, team, role, and public transcript credentials. There is no row-level security.</p>
+<h2>8. Phases and gates</h2>
+<table><thead><tr><th>Phase</th><th>Gate (go / no-go)</th><th>Tasks</th><th>1 developer</th><th>With Claude</th></tr></thead><tbody><tr><td><strong>1. Prove the platform</strong></td><td>Chromium runs on serverless; the workspace reaches both credential sites. If not: fall back to a classic job cluster.</td><td>One-off test job that opens a transcript and returns a row count. Check metastore rights to create the catalog (and managed location if required).</td><td>1-2 days</td><td>1-3 hours</td></tr><tr><td><strong>2. Create data objects</strong></td><td>Catalog, schemas and tables exist; roster imported; journeys seeded.</td><td>Bundle SQL / DDL for all tables; <code>import-roster</code>; <code>seed-journeys</code>; grants.</td><td>1-2 days</td><td>1-2 hours</td></tr><tr><td><strong>3. Port the code</strong></td><td>Tests pass against SQLite and Delta; job runs two people concurrently; duplicate request is skipped.</td><td><code>DeltaStore</code>; read cache; <code>jobs/scrape.py</code> with claims and MERGE; Roster page wired to the job; admin check.</td><td>4-6 days</td><td>3-6 hours</td></tr><tr><td><strong>4. Deploy to poc (needs approval)</strong></td><td>Approval given; app reachable; a full re-scrape of all people matches expectations; cold start measured and documented.</td><td>Bundle (<code>databricks.yml</code>, app and job resources, <code>dev</code> target); deploy; first full scrape; smoke tests; write the docs in section 10.</td><td>2-3 days</td><td>2-4 hours + approval wait</td></tr><tr><td><strong>5. Journey editor</strong></td><td>A non-developer can add a journey without a deploy.</td><td>Editor pages and API; validation against the Catalog; export-to-YAML button.</td><td>3-4 days</td><td>2-4 hours</td></tr></tbody></table>
+<p>Core total (phases 1-4): <strong>about 8-13 days for one developer; about 7-15 hours (1-2 days) with Claude</strong>, not counting the approval wait. With the editor: about 11-17 days; about 1.5-2.5 days with Claude.</p>
+<h3>What the estimates assume</h3>
+<ul>
+<li><strong>&quot;1 developer&quot;</strong> is one engineer working without AI assistance, who knows Python and React but is new to Databricks Apps, jobs and Unity Catalog.</li>
+<li><strong>&quot;With Claude&quot;</strong> is the same person using Claude Code to write and test code, with the person still reviewing every change, running the deploys and making the decisions. It is working time, not calendar time. For scale: the original local app (rules engine, API, React UI, scraper, tests) took under three hours of this kind of work.</li>
+<li>Claude mainly speeds up the <strong>writing</strong>: the store class, the job script, the SQL and bundle files, the tests and the docs. It does <strong>not</strong> shorten waiting on approvals, getting catalog-creation rights, checking network access, or the scrape runs themselves (about 10-30 s per source URL, so a full 200-person scrape takes a while). Phases 1 and 4 are mostly that kind of work, so they shrink the least. The porting work itself is smaller than the original build, but each check against Databricks (deploy, job run, warehouse start) takes minutes, not seconds, and the main risk is surprises, not typing.</li>
+<li>Both columns exclude approval wait time, code review by others, and anything that goes wrong in phase 1 (for example, having to fall back to a classic job cluster adds roughly a day).</li>
+<li>They are my estimates, not measurements. Phase 1 gives the first real data, so re-estimate after it.</li>
+</ul>
+<h2>9. Risks and open items</h2>
+<table><thead><tr><th>Risk</th><th>Impact</th><th>Mitigation</th></tr></thead><tbody><tr><td>Chromium cannot install or run on serverless</td><td>Scraper job fails</td><td>Phase 1 test; fall back to a classic job cluster with an init script.</td></tr><tr><td>Workspace blocks outbound access to the credential sites</td><td>Scraping impossible</td><td>Phase 1 test; request an egress allow-list change.</td></tr><tr><td>Cannot create catalog <code>credentials</code> (metastore rights, or a managed location is required)</td><td>Blocks phase 2</td><td>Check in phase 1; ask a metastore admin; the catalog name stays the same.</td></tr><tr><td>Concurrent <code>MERGE</code> conflicts on Delta</td><td>Failed runs</td><td>Per-person claims; retry on conflict; verify row-level concurrency settings in phase 3.</td></tr><tr><td>Warehouse cold start slows the first page</td><td>Poor first impression</td><td>60 s cache; documented; optionally keep warm.</td></tr><tr><td>Credential names differ between sites</td><td>Stages miss people</td><td>The Catalog&#x27;s &quot;Source&quot; column and typo check already exist; keep journey names exact.</td></tr><tr><td>The same credential listed on two sites</td><td>Double counts in &quot;valid credentials held&quot;</td><td>Known limitation today; de-duplicate by name in the reporting view.</td></tr><tr><td>Site layouts change</td><td>Scraper breaks</td><td>Keep tests that parse saved HTML; the job records <code>failed</code> with the message.</td></tr><tr><td>A different (non credential.net) site</td><td>Needs its own scraper</td><td>Out of scope here; add a scraper per site behind the same row format.</td></tr></tbody></table>
+<h2>10. Documentation that must ship with the app</h2>
+<p>The readme / runbook must state, in plain words:</p>
+<ul>
+<li><strong>Cold start:</strong> the first page load after the warehouse has been idle can take several seconds longer while the SQL warehouse starts. Reads are cached in the app for about 60 seconds (cleared when a refresh finishes), so later loads are fast. Keeping the warehouse warm removes the delay but costs more.</li>
+<li><strong>Refresh is asynchronous:</strong> clicking Refresh starts a job; results appear when it finishes (about 10-30 s per source URL).</li>
+<li><strong>Roster edits</strong> go to a table, not to a file. <code>roster.csv</code> is only used for the one-time import.</li>
+<li><strong>Journeys</strong> are loaded from tables; YAML is the seed and export format.</li>
+<li>Who can edit (the admin group), and where the data lives.</li>
+</ul>
+<h2>11. If you later switch to Lakebase</h2>
+<p>Rough effort <strong>3-5 days for one developer (about 4-8 hours with Claude)</strong>, provided two rules are kept from day one: all data access stays behind the store interface, and the stage / expiry rules stay in Python.</p>
+<table><thead><tr><th>Piece</th><th>1 developer</th><th>With Claude</th></tr></thead><tbody><tr><td><code>LakebaseStore</code> (Postgres, same ~10 methods)</td><td>1-2 days</td><td>1-2 hours</td></tr><tr><td>Postgres schema and a one-time copy or sync from Delta</td><td>0.5-1 day</td><td>about 1 hour</td></tr><tr><td>App wiring (Lakebase resource, token handling) and project</td><td>0.5-1 day</td><td>1-2 hours</td></tr><tr><td>Tests and cut-over</td><td>1 day</td><td>1-2 hours</td></tr><tr><td><strong>Total</strong></td><td><strong>3-5 days</strong></td><td><strong>4-8 hours</strong></td></tr></tbody></table>
+<p>A cheaper partial option is to keep Delta as the source of truth and add Lakebase only to serve reads (about 2-3 days; 2-4 hours with Claude). See the companion plan, <code>databricks-plan-lakebase</code>, for the full Lakebase design.</p>
+<h2>Delta vs Lakebase at a glance</h2>
+<table><thead><tr><th></th><th><strong>Delta in Unity Catalog</strong></th><th><strong>Lakebase (Postgres)</strong></th></tr></thead><tbody><tr><td>Best at</td><td>Governed, shareable, reportable data (dashboards, Genie, audits)</td><td>Small, fast reads and writes from an app</td></tr><tr><td>App access</td><td>SQL warehouse (statement API / SQL connector)</td><td>Postgres connection (psycopg)</td></tr><tr><td>Latency</td><td>Seconds per query; first query after idle waits for the warehouse</td><td>Milliseconds; connection pooling needed</td></tr><tr><td>Row-level writes</td><td><code>MERGE</code>; concurrent writers can conflict and must retry</td><td>Real transactions, row locks, unique constraints</td></tr><tr><td>Visible in UC / Genie</td><td>Yes, natively</td><td>Not by default; needs a sync or registration step (verify)</td></tr><tr><td>Extra cost</td><td>Warehouse time</td><td>Lakebase compute (always-on or scale-to-zero)</td></tr><tr><td>Fit for this app</td><td>Recommended: the data is mostly &quot;write rarely, read and report&quot;</td><td>Strong alternative if the app feels slow or edits become frequent</td></tr></tbody></table>
+<h2>Appendix: proposed bundle layout</h2>
+<pre><code>databricks.yml                 # bundle: targets dev (deployed) and prod (defined, unused)
+resources/app.yml              # app, warehouse + job resources
+resources/jobs.yml             # scrape_credentials (max_concurrent_runs, params)
+resources/schemas.yml          # catalog credentials + schemas config / ingest / reporting
+sql/                           # DDL for tables and views
+app.yaml                       # uvicorn command, env
+backend/stores/                # sqlite.py, delta.py (store interface unchanged)
+jobs/scrape.py                 # job entry point (claims, scrape, snapshots, MERGE)</code></pre></main></body></html>

@@ -1,0 +1,117 @@
+<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Credential Tracker as a Databricks App: Lakebase (Postgres) plan (alternative)</title><style>
+:root{--ink:#1d2433;--muted:#5b6578;--line:#dde2ec;--bg:#f6f7fb;--card:#fff;--accent:#2457d6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:2rem 1.25rem 4rem}
+h1{font-size:1.9rem;line-height:1.25;margin:.2rem 0 1rem}h2{margin-top:2.4rem;padding-top:.6rem;border-top:2px solid var(--line);font-size:1.4rem}
+h3{margin-top:1.6rem;font-size:1.1rem}
+p,li{max-width:80ch}em{color:var(--muted)}
+code{background:#eaeef7;border-radius:4px;padding:.1em .35em;font-size:.88em}
+pre{background:#101827;color:#e6ebf5;padding:1rem;border-radius:8px;overflow:auto;line-height:1.4}
+pre code{background:none;color:inherit;padding:0;font-size:.85rem}
+table{border-collapse:collapse;width:100%;margin:1rem 0;background:var(--card);font-size:.93rem;display:block;overflow-x:auto}
+th,td{border:1px solid var(--line);padding:.5rem .65rem;text-align:left;vertical-align:top}
+th{background:#eef1f8}
+ul,ol{padding-left:1.4rem}
+</style></head><body><main><h1>Credential Tracker as a Databricks App: Lakebase (Postgres) plan (alternative)</h1>
+<p><em>Status: plan only. No code, tables or deployments have been created. Date: 2026-12-15. Estimates are rough and untested; see the assumptions under the phase table. Points marked &quot;verify&quot; depend on Lakebase features not confirmed in this workspace.</em></p>
+<h2>1. Summary</h2>
+<p>Move the Credential Tracker to a <strong>Databricks App</strong> whose data lives in a <strong>Lakebase (managed Postgres) project</strong>. The FastAPI + React code stays. The storage class becomes <code>LakebaseStore</code> (Postgres), the scraper moves into a Lakeflow Job that writes to the same database, and the roster and journeys move from files into Postgres tables.</p>
+<p><strong>Why Lakebase:</strong> an app that reads and writes small amounts of data wants a transactional database: millisecond reads with no warehouse cold start, real transactions, row locks and unique constraints (which make the &quot;skip if already running&quot; rule trivial), and no read cache.</p>
+<p><strong>What you give up:</strong> the data is not in Unity Catalog by default, so dashboards and Genie cannot read it without an extra sync or registration step (verify what this workspace offers). You asked for Unity Catalog, so the <strong>Delta plan is the recommended one</strong>; this plan describes what changes if you choose Lakebase, now or later.</p>
+<p><strong>Core effort:</strong> about 8-12 working days for one developer, or about <strong>8-16 working hours (1-2 days) with Claude Code</strong> (phases 1-4), plus 3-4 days (2-4 hours with Claude) for the journey editor, plus about 2-3 days (2-3 hours with Claude) if you also want the data visible in Unity Catalog.</p>
+<h2>2. Decisions already made</h2>
+<p>These came out of a design interview and are treated as settled.</p>
+<table><thead><tr><th>#</th><th>Topic</th><th>Decision</th></tr></thead><tbody><tr><td>1</td><td>App stack</td><td>Keep FastAPI + React. Package it as a Databricks App. No rewrite to AppKit.</td></tr><tr><td>2</td><td>Workspace</td><td><code>poc</code> profile (read-only discovery done; nothing created yet).</td></tr><tr><td>3</td><td>Catalog and schemas</td><td>Postgres schemas <code>config</code>, <code>ingest</code>, <code>reporting</code> inside a new Lakebase project. The UC catalog <code>credentials</code> is optional here: it would hold a synced copy for reporting (section 10).</td></tr><tr><td>4</td><td>Scale</td><td>Plan for 200 people x ~75 credentials = <strong>~15,000 current rows</strong>; history grows by one snapshot per scrape.</td></tr><tr><td>5</td><td>Scraping</td><td>A Lakeflow Job runs the existing Playwright scraper. Concurrent runs allowed; parameters <code>person_ids</code> and <code>force</code>. A person already being scraped is <strong>skipped</strong> (&quot;already running&quot;).</td></tr><tr><td>6</td><td>Scrape compute</td><td>Serverless first; a classic job cluster only if Chromium cannot run on serverless. A test job proves this (and network egress) before any build.</td></tr><tr><td>7</td><td>Roster</td><td>Moves from <code>roster.csv</code> to a table. One-time import of the CSV; credentials are <strong>re-scraped</strong>, not copied from SQLite.</td></tr><tr><td>8</td><td>Journeys</td><td>Stored in tables and read at runtime. YAML stays in the repo as the first load and as an export. A journey editor page comes later (phase 5 below).</td></tr><tr><td>9</td><td>History</td><td>Append-only scrape history plus a current-state table.</td></tr><tr><td>10</td><td>Access</td><td>App reads and writes data as its own service principal. Anyone granted the app can view. An admin group can edit the roster and trigger refreshes. No row-level security.</td></tr><tr><td>11</td><td>Environments</td><td><code>poc</code> only. The bundle defines <code>dev</code> and <code>prod</code> targets; only <code>dev</code> is deployed.</td></tr><tr><td>12</td><td>Frontend build</td><td>Built during bundle deploy; <code>frontend/dist</code> stays out of git.</td></tr><tr><td>13</td><td>Job permission</td><td>The app&#x27;s service principal may run only its own scrape job.</td></tr><tr><td>14</td><td>Approval</td><td><strong>Nothing is deployed until approved.</strong> Each phase ends in a go/no-go gate.</td></tr></tbody></table>
+<h2>3. Where the app is today</h2>
+<ul>
+<li><strong>Backend:</strong> FastAPI (<code>backend/main.py</code>), rules in <code>backend/engine.py</code> (pure Python, no I/O), config loading in <code>backend/config.py</code>, storage behind <code>backend/store.py</code> (<code>SqliteStore</code>, about 10 methods).</li>
+<li><strong>Frontend:</strong> React 19 + Vite + TypeScript, served by the same process from <code>frontend/dist</code>.</li>
+<li><strong>Data:</strong> <code>config/roster.csv</code> (a person row can list several transcript URLs), <code>config/journeys/*.yaml</code>, SQLite at <code>data/credentials.db</code> (<code>people</code>, <code>credentials</code>).</li>
+<li><strong>Scraper:</strong> <code>backend/cred_gathering.py</code>, Playwright + headless Chromium, 10-30 s per URL, skips a URL when its row count is unchanged.</li>
+<li><strong>Refresh:</strong> CLI <code>python -m backend refresh</code> and the Roster page (one request per person, progress shown).</li>
+<li><strong>Every page view</strong> loads all people and credentials and evaluates the rules in Python. At 15,000 rows that is fine <strong>if reads are cached</strong> (see the cold-start note).</li>
+</ul>
+<h2>4. Target architecture</h2>
+<pre><code> Browser --&gt; Databricks App (FastAPI + React, runs as app service principal)
+               | reads / roster edits (psycopg pool)           | &quot;Refresh&quot;
+               v                                               v
+      Lakebase project &quot;credential-tracker&quot;           Jobs API run_now(job, params)
+      database credentials: schemas config / ingest / reporting     |
+               ^                                                    v
+               +------------ writes ------------ Lakeflow Job &quot;scrape_credentials&quot;
+                                                 (Playwright, serverless, concurrent runs)
+                                                        |
+                                                        v
+                                      credential.net / credentials.databricks.com
+      (optional) Lakebase -&gt; Unity Catalog copy for dashboards and Genie</code></pre>
+<h2>5. Data model (Postgres, database <code>credentials</code>)</h2>
+<p>Same tables and meanings as the Delta plan, with Postgres types and constraints:</p>
+<table><thead><tr><th>Schema</th><th>Table</th><th>Key differences from Delta</th></tr></thead><tbody><tr><td><code>config</code></td><td><code>people</code>, <code>person_sources</code>, <code>journeys</code>, <code>journey_stages</code>, <code>stage_credentials</code></td><td>Real primary and foreign keys; <code>ON DELETE CASCADE</code> from <code>journeys</code> to stages; <code>UNIQUE (person_id, source_url)</code>.</td></tr><tr><td><code>ingest</code></td><td><code>scrape_runs</code></td><td>A <strong>partial unique index</strong> on <code>(person_id, source_url) WHERE status = &#x27;running&#x27;</code> makes the duplicate-run claim atomic: the second insert fails, and the job records <code>skipped</code>. Stale claims (older than 30 minutes) are expired first.</td></tr><tr><td><code>ingest</code></td><td><code>credential_snapshots</code></td><td>Append-only, partitioned by month if it ever grows large (it will not at this size).</td></tr><tr><td><code>reporting</code></td><td><code>credentials_current</code></td><td>Replaced per person-source in <strong>one transaction</strong> (delete + insert, or <code>INSERT ... ON CONFLICT DO UPDATE</code>).</td></tr><tr><td><code>reporting</code></td><td><code>v_people</code>, <code>v_expiring</code></td><td>Ordinary views.</td></tr></tbody></table>
+<p><strong>Rule kept in Python:</strong> stage and expiry logic stays in <code>engine.py</code>, as in the Delta plan.</p>
+<h2>6. Component changes</h2>
+<h3>6.1 Storage</h3>
+<ul>
+<li>Add <code>LakebaseStore</code> behind the existing store interface (<code>CRED_STORE=lakebase</code>). SQLite stays for local development and tests.</li>
+<li>Use <code>psycopg</code> with a small connection pool. Databricks Apps injects the connection details when a database resource is declared; the app requests short-lived OAuth tokens through the SDK and refreshes them before they expire (verify the exact mechanism in phase 1).</li>
+<li><strong>No read cache is needed</strong>; queries are fast. Keep a tiny cache only if page loads fan out into many queries.</li>
+<li>The packages <code>psycopg</code> and <code>psycopg_pool</code> must be added to <code>requirements.txt</code>; they are not pre-installed in the Apps runtime.</li>
+</ul>
+<h3>6.2 Roster and journeys</h3>
+<ul>
+<li>Same as the Delta plan: <code>import-roster</code>, <code>seed-journeys</code>, <code>export-journeys</code>. Roster edits are immediate and transactional.</li>
+</ul>
+<h3>6.3 Scraper job</h3>
+<ul>
+<li>Same job shape (<code>max_concurrent_runs</code> above 1; parameters <code>person_ids</code>, <code>force</code>, <code>triggered_by</code>; daily schedule plus on-demand runs).</li>
+<li>The job connects to Postgres as its own role. How a job obtains Lakebase credentials (OAuth token via the SDK, or a native Postgres role with the password in a secret scope) is a <strong>verify</strong> item for phase 1.</li>
+<li>Claims use the partial unique index; the count-unchanged skip compares against <code>reporting.credentials_current</code>.</li>
+</ul>
+<h3>6.4 App</h3>
+<ul>
+<li><code>app.yaml</code> declares a <strong>database resource</strong> (Lakebase) and the scrape job with <code>valueFrom</code>; no connection strings in code.</li>
+<li>Authorisation, build step and Refresh flow as in the Delta plan.</li>
+</ul>
+<h3>6.5 Frontend</h3>
+<ul>
+<li>Same changes as the Delta plan (queued status, already-running message, admin-only edits, later the editor).</li>
+</ul>
+<h2>7. Security and permissions</h2>
+<table><thead><tr><th>Principal</th><th>Rights</th></tr></thead><tbody><tr><td>App service principal</td><td>Postgres role with <code>SELECT</code> everywhere, <code>INSERT/UPDATE/DELETE</code> on the <code>config</code> roster tables (and journey tables once the editor exists); <code>CAN MANAGE RUN</code> on the scrape job only.</td></tr><tr><td>Job identity</td><td>Role with write access to <code>ingest</code> and <code>reporting</code>, read on <code>config</code>.</td></tr><tr><td>Admin group</td><td>Edits the roster through the app.</td></tr><tr><td>Reporting users</td><td>Not applicable until the data is synced to Unity Catalog.</td></tr></tbody></table>
+<p>Postgres roles are managed separately from Unity Catalog grants, so there are two permission systems to keep in step.</p>
+<h2>8. Phases and gates</h2>
+<table><thead><tr><th>Phase</th><th>Gate (go / no-go)</th><th>Tasks</th><th>1 developer</th><th>With Claude</th></tr></thead><tbody><tr><td><strong>1. Prove the platform</strong></td><td>Chromium runs on serverless; the workspace reaches both credential sites; a job and the app can both authenticate to a Lakebase project.</td><td>Create a Lakebase project (none exists yet); one-off test job (scrape + write a row); test the app connection and token refresh.</td><td>1-2 days</td><td>1-3 hours</td></tr><tr><td><strong>2. Create data objects</strong></td><td>Database, schemas, tables, indexes exist; roster imported; journeys seeded.</td><td>DDL scripts; roles and grants; <code>import-roster</code>; <code>seed-journeys</code>.</td><td>1-2 days</td><td>1-2 hours</td></tr><tr><td><strong>3. Port the code</strong></td><td>Tests pass against SQLite and Lakebase; two concurrent runs work; a duplicate request is skipped.</td><td><code>LakebaseStore</code> and pooling; <code>jobs/scrape.py</code> with claims and transactional replace; Roster page wired to the job; admin check.</td><td>4-5 days</td><td>3-6 hours</td></tr><tr><td><strong>4. Deploy to poc (needs approval)</strong></td><td>Approval given; app reachable; full re-scrape matches expectations; any Lakebase idle wake-up delay measured and documented.</td><td>Bundle with app, database and job resources; deploy; first full scrape; smoke tests; write the docs in section 11.</td><td>2-3 days</td><td>2-4 hours + approval wait</td></tr><tr><td><strong>5. Journey editor</strong></td><td>A non-developer can add a journey without a deploy.</td><td>Editor pages and API; validation against the Catalog; export-to-YAML button.</td><td>3-4 days</td><td>2-4 hours</td></tr><tr><td><strong>6. Unity Catalog visibility (optional)</strong></td><td>Dashboards or Genie can read credentials in Unity Catalog.</td><td>Choose a mechanism (verify what is available: registering the database in UC, or a scheduled copy to Delta); build and test it; grants.</td><td>2-3 days</td><td>2-3 hours</td></tr></tbody></table>
+<p>Core total (phases 1-4): <strong>about 8-12 days for one developer; about 8-16 hours (1-2 days) with Claude</strong>, not counting the approval wait. With the editor: about 11-16 days; about 1.5-2.5 days with Claude. With Unity Catalog visibility: add 2-3 days (2-3 hours with Claude).</p>
+<h3>What the estimates assume</h3>
+<ul>
+<li><strong>&quot;1 developer&quot;</strong> is one engineer working without AI assistance, who knows Python and React but is new to Databricks Apps, jobs and Unity Catalog.</li>
+<li><strong>&quot;With Claude&quot;</strong> is the same person using Claude Code to write and test code, with the person still reviewing every change, running the deploys and making the decisions. It is working time, not calendar time. For scale: the original local app (rules engine, API, React UI, scraper, tests) took under three hours of this kind of work.</li>
+<li>Claude mainly speeds up the <strong>writing</strong>: the store class, the job script, the SQL and bundle files, the tests and the docs. It does <strong>not</strong> shorten waiting on approvals, getting catalog-creation rights, checking network access, or the scrape runs themselves (about 10-30 s per source URL, so a full 200-person scrape takes a while). Phases 1 and 4 are mostly that kind of work, so they shrink the least. The porting work itself is smaller than the original build, but each check against Databricks (deploy, job run, warehouse start) takes minutes, not seconds, and the main risk is surprises, not typing.</li>
+<li>Both columns exclude approval wait time, code review by others, and anything that goes wrong in phase 1 (for example, having to fall back to a classic job cluster adds roughly a day).</li>
+<li>They are my estimates, not measurements. Phase 1 gives the first real data, so re-estimate after it.</li>
+</ul>
+<h2>9. Risks and open items</h2>
+<table><thead><tr><th>Risk</th><th>Impact</th><th>Mitigation</th></tr></thead><tbody><tr><td>Chromium cannot install or run on serverless</td><td>Scraper job fails</td><td>Phase 1 test; fall back to a classic job cluster.</td></tr><tr><td>Workspace blocks outbound access to the credential sites</td><td>Scraping impossible</td><td>Phase 1 test; request an egress allow-list change.</td></tr><tr><td>Job cannot obtain Lakebase credentials cleanly</td><td>Blocks phase 3</td><td>Phase 1 spike: SDK OAuth token first, secret-scope role as fallback.</td></tr><tr><td>Token expiry on long-lived connections</td><td>Intermittent errors</td><td>Pool with token refresh and retry.</td></tr><tr><td>Lakebase compute idles or scales to zero</td><td>Slow first query</td><td>Measure in phase 4; document; set a minimum if needed.</td></tr><tr><td>No path into Unity Catalog / Genie</td><td>Reporting is blocked</td><td>Phase 6, or choose the Delta plan.</td></tr><tr><td>Two permission systems (Postgres roles and UC)</td><td>Access drift</td><td>Document roles; keep grants in version-controlled DDL.</td></tr><tr><td><code>psycopg</code> missing from the runtime</td><td>App fails to start</td><td>Add to <code>requirements.txt</code>; test the deploy early.</td></tr><tr><td>Credential names differ between sites; the same credential on two sites; site layout changes</td><td>As in the Delta plan</td><td>Same mitigations.</td></tr></tbody></table>
+<h2>10. Getting the data into Unity Catalog (phase 6, optional)</h2>
+<p>Lakebase synced tables copy <strong>Delta into Lakebase</strong>, which is the wrong direction for this need. To get Lakebase data into Unity Catalog you would register the database as a catalog or run a scheduled copy into Delta; confirm which is available on <code>poc</code> before committing. If Unity Catalog reporting is a firm requirement, the Delta plan avoids this extra step entirely.</p>
+<h2>11. Documentation that must ship with the app</h2>
+<ul>
+<li><strong>Idle wake-up:</strong> if Lakebase compute scales to zero, the first query after idle may be slower; document the measured delay.</li>
+<li><strong>Refresh is asynchronous:</strong> clicking Refresh starts a job; results appear when it finishes (about 10-30 s per source URL).</li>
+<li><strong>Roster edits</strong> go to Postgres, not a file; <code>roster.csv</code> is only used for the one-time import.</li>
+<li><strong>Journeys</strong> are loaded from tables; YAML is the seed and export format.</li>
+<li>Who can edit (the admin group), where the data lives, and how Postgres roles map to people.</li>
+<li>If the Delta plan is used instead, the warehouse cold start and the 60-second read cache must be documented (see that plan).</li>
+</ul>
+<h2>Delta vs Lakebase at a glance</h2>
+<table><thead><tr><th></th><th><strong>Delta in Unity Catalog</strong></th><th><strong>Lakebase (Postgres)</strong></th></tr></thead><tbody><tr><td>Best at</td><td>Governed, shareable, reportable data (dashboards, Genie, audits)</td><td>Small, fast reads and writes from an app</td></tr><tr><td>App access</td><td>SQL warehouse (statement API / SQL connector)</td><td>Postgres connection (psycopg)</td></tr><tr><td>Latency</td><td>Seconds per query; first query after idle waits for the warehouse</td><td>Milliseconds; connection pooling needed</td></tr><tr><td>Row-level writes</td><td><code>MERGE</code>; concurrent writers can conflict and must retry</td><td>Real transactions, row locks, unique constraints</td></tr><tr><td>Visible in UC / Genie</td><td>Yes, natively</td><td>Not by default; needs a sync or registration step (verify)</td></tr><tr><td>Extra cost</td><td>Warehouse time</td><td>Lakebase compute (always-on or scale-to-zero)</td></tr><tr><td>Fit for this app</td><td>Recommended: the data is mostly &quot;write rarely, read and report&quot;</td><td>Strong alternative if the app feels slow or edits become frequent</td></tr></tbody></table>
+<h2>12. Switching between the two</h2>
+<p>The same store interface and the Python-only rules mean a switch in either direction is about <strong>3-5 days</strong> for one developer, or <strong>4-8 hours with Claude</strong>. The roster and journey tables have the same shape in both, so data moves with a one-time copy; the history table can be copied or simply rebuilt by re-scraping.</p>
+<h2>Appendix: proposed bundle layout</h2>
+<pre><code>databricks.yml                 # bundle: targets dev (deployed) and prod (defined, unused)
+resources/app.yml              # app, Lakebase database + job resources
+resources/jobs.yml             # scrape_credentials (max_concurrent_runs, params)
+sql/                           # Postgres DDL: schemas, tables, indexes, views, roles
+app.yaml                       # uvicorn command, env
+backend/stores/                # sqlite.py, lakebase.py (store interface unchanged)
+jobs/scrape.py                 # job entry point (claims, scrape, snapshots, transactional replace)
+requirements.txt               # + psycopg, psycopg_pool</code></pre></main></body></html>
